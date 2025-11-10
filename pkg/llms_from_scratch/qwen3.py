@@ -128,7 +128,7 @@ class Qwen3Model(nn.Module):
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"], dtype=cfg["dtype"])
 
         self.trf_blocks = nn.ModuleList(  # ModuleList since Sequential can only accept one input, and we need `x, mask, cos, sin`
-            [TransformerBlock(cfg) for _ in range(cfg["n_layers"])]
+            [TransformerBlock(cfg, layer_id) for layer_id in range(cfg["n_layers"])]
         )
         self.final_norm = RMSNorm(cfg["emb_dim"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False, dtype=cfg["dtype"])
@@ -163,7 +163,7 @@ class Qwen3Model(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, cfg):
+    def __init__(self, cfg, layer_id):
         super().__init__()
         self.att = GroupedQueryAttention(
             d_in=cfg["emb_dim"],
@@ -171,7 +171,8 @@ class TransformerBlock(nn.Module):
             head_dim=cfg["head_dim"],
             num_kv_groups=cfg["n_kv_groups"],
             qk_norm=cfg["qk_norm"],
-            dtype=cfg["dtype"]
+            dtype=cfg["dtype"],
+            layer_id=layer_id
         )
         if "num_experts" in cfg and cfg["num_experts"] > 0:
             self.ff = MoEFeedForward(cfg)
@@ -265,11 +266,12 @@ class MoEFeedForward(nn.Module):
 
 class GroupedQueryAttention(nn.Module):
     def __init__(
-        self, d_in, num_heads, num_kv_groups, head_dim=None, qk_norm=False, dtype=None
+        self, d_in, num_heads, num_kv_groups, head_dim=None, qk_norm=False, dtype=None, layer_id=None
     ):
         super().__init__()
         assert num_heads % num_kv_groups == 0, "num_heads must be divisible by num_kv_groups"
-
+        self.layer_id = layer_id
+        self.dump_index = 0
         self.num_heads = num_heads
         self.num_kv_groups = num_kv_groups
         self.group_size = num_heads // num_kv_groups
@@ -292,6 +294,7 @@ class GroupedQueryAttention(nn.Module):
             self.k_norm = RMSNorm(head_dim, eps=1e-6)
         else:
             self.q_norm = self.k_norm = None
+        os.makedirs(f'data/{self.layer_id}', exist_ok=True)
 
     def forward(self, x, mask, cos, sin):
         b, num_tokens, _ = x.shape
@@ -323,8 +326,10 @@ class GroupedQueryAttention(nn.Module):
         # Attention
         attn_scores = queries @ keys.transpose(2, 3)
         attn_scores = attn_scores.masked_fill(mask, -torch.inf)
+        torch.save(attn_scores / self.head_dim**0.5, f'data/{self.layer_id}/softmax_in_{self.dump_index}.pt')
         attn_weights = torch.softmax(attn_scores / self.head_dim**0.5, dim=-1)
-
+        torch.save(attn_weights, f'data/{self.layer_id}/softmax_out_{self.dump_index}.pt')
+        self.dump_index += 1
         context = (attn_weights @ values).transpose(1, 2).reshape(b, num_tokens, self.d_out)
         return self.out_proj(context)
 
