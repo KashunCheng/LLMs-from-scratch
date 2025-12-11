@@ -326,9 +326,13 @@ class GroupedQueryAttention(nn.Module):
         # Attention
         attn_scores = queries @ keys.transpose(2, 3)
         attn_scores = attn_scores.masked_fill(mask, -torch.inf)
-        torch.save(attn_scores / self.head_dim**0.5, f'data/{self.layer_id}/softmax_in_{self.dump_index}.pt')
-        attn_weights = torch.softmax(attn_scores / self.head_dim**0.5, dim=-1)
-        torch.save(attn_weights, f'data/{self.layer_id}/softmax_out_{self.dump_index}.pt')
+        if os.environ.get('SOFTMAX_DUMP_ATTENTION') and self.dump_index == 999:
+            torch.save(attn_scores / self.head_dim**0.5, f'data/{self.layer_id}/softmax_in_{self.dump_index}.pt')
+        attn_inputs = attn_scores / self.head_dim**0.5
+        attn_weights = torch.ops.extension_cpp.top_p_softmax(attn_inputs.to(torch.float32)).to(torch.bfloat16)
+        # attn_weights = torch.softmax(attn_scores / self.head_dim**0.5, dim=-1)
+        if os.environ.get('SOFTMAX_DUMP_ATTENTION') and self.dump_index == 999:
+            torch.save(attn_weights, f'data/{self.layer_id}/softmax_out_{self.dump_index}.pt')
         self.dump_index += 1
         context = (attn_weights @ values).transpose(1, 2).reshape(b, num_tokens, self.d_out)
         return self.out_proj(context)
